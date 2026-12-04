@@ -29,7 +29,7 @@ helps on large inputs, and to document where it does not.
 | Algorithm | Sequential | OpenMP | Tests | Benchmark |
 |-----------|:----------:|:------:|:-----:|:---------:|
 | `reduce` (sum) | yes | yes | yes | yes |
-| `scan` (prefix sum) | planned | planned | | |
+| `scan` (prefix sum) | yes | yes | yes | yes |
 | merge sort / quicksort | planned | planned | | |
 | matrix multiplication | planned | planned | | |
 | parallel BFS | planned | planned | | |
@@ -133,7 +133,7 @@ the command above.
 - [x] Project skeleton: CMake, tests, CI
 - [x] `reduce` (sequential + OpenMP)
 - [x] Benchmark harness with strong/weak scaling, statistics and plots
-- [ ] `scan` (prefix sum)
+- [x] `scan` (prefix sum)
 - [ ] Sorting: parallel merge sort, quicksort
 - [ ] Matrix multiplication (naive, blocked, parallel)
 - [ ] Parallel BFS
