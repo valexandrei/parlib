@@ -14,6 +14,7 @@
 
 #include "bench_common.h"
 #include "parlib/reduce.h"
+#include "parlib/scan.h"
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -21,20 +22,51 @@
 
 // ---------------------------------------------------------------- registru de algoritmi
 // Fiecare algoritm: o varianta secventiala si una paralela. Ambele intorc un checksum int64.
-// Pentru un algoritm nou (scan, sort...) adaugi doua adaptoare si o linie in registry().
+// Pentru un algoritm nou (sort...) adaugi doua adaptoare si o linie in registry().
 struct Algo {
     const char *name;
     const char *variant;  // "omp", "threads", ...
     int64_t (*seq)(const int *, size_t);
     int64_t (*par)(const int *, size_t, int);
+    int bytes_per_elem;  // trafic util de memorie pe element, folosit pentru GB/s
 };
 
 static int64_t reduce_seq_adapter(const int *a, size_t n) { return (int64_t)reduce_sum_seq(a, n); }
 static int64_t reduce_omp_adapter(const int *a, size_t n, int t) { return (int64_t)reduce_sum_omp(a, n, t); }
 
+// --- scan: iesirea e long long, deci avem nevoie de un buffer. Il refolosim intre apeluri,
+// ca alocarea sa se intample la prima folosire (verificare / warm-up), nu in zona masurata.
+static std::vector<long long> &scan_buf(size_t n) {
+    static std::vector<long long> buf;
+    if (buf.size() < n) buf.resize(n);
+    return buf;
+}
+
+// Checksum O(1): ultimul element + 64 de pozitii egal distantate. Nu parcurge tot vectorul,
+// ca sa nu adauge timp masurat. Corectitudinea completa e verificata in tests/test_scan.cpp.
+static int64_t scan_checksum(const long long *out, size_t n) {
+    if (n == 0) return 0;
+    const size_t K = 64;
+    uint64_t h = (uint64_t)out[n - 1];
+    for (size_t k = 0; k < K; ++k) h = h * 1000003ULL + (uint64_t)out[n * k / K];
+    return (int64_t)h;
+}
+
+static int64_t scan_seq_adapter(const int *a, size_t n) {
+    std::vector<long long> &o = scan_buf(n);
+    scan_inclusive_seq(a, o.data(), n);
+    return scan_checksum(o.data(), n);
+}
+static int64_t scan_omp_adapter(const int *a, size_t n, int t) {
+    std::vector<long long> &o = scan_buf(n);
+    scan_inclusive_omp(a, o.data(), n, t);
+    return scan_checksum(o.data(), n);
+}
+
 static const std::vector<Algo> &registry() {
     static const std::vector<Algo> r = {
-        {"reduce", "omp", reduce_seq_adapter, reduce_omp_adapter},
+        {"reduce", "omp", reduce_seq_adapter, reduce_omp_adapter, 4},
+        {"scan", "omp", scan_seq_adapter, scan_omp_adapter, 12},
     };
     return r;
 }
@@ -166,7 +198,7 @@ static const char *CSV_HEADER =
 
 static void emit(FILE *csv, const Algo &al, const char *variant, const char *scaling, size_t n, int t,
                  int runs, const bench::Stats &s, double speedup, double eff, double sp_t1, double weak_eff) {
-    const double gbps = (double)n * sizeof(int) / (s.median * 1e-3) / 1e9;
+    const double gbps = (double)n * al.bytes_per_elem / (s.median * 1e-3) / 1e9;
     std::fprintf(csv, "%s,%s,%s,%zu,%d,%d,%.6f,%.6f,%.6f,%.6f,%.6f,%.4f,%.4f,", al.name, variant, scaling, n, t, runs,
                  s.median, s.mean, s.min, s.max, s.stddev, speedup, eff);
     if (sp_t1 >= 0) std::fprintf(csv, "%.4f", sp_t1);

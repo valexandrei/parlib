@@ -46,7 +46,5 @@ $env:OMP_PROC_BIND="close"; $env:OMP_PLACES="cores"; .\build\bench.exe ...
 Inchide alte programe, conecteaza laptopul la priza si lasa pauze intre rulari lungi (throttling termic).
 Peste numarul de nuclee fizice, hyper-threading nu da scalare liniara; linia punctata din grafice marcheaza limita.
 
-## Adaugarea unui algoritm
-
 In `benchmarks/bench.cpp`: doua adaptoare (`seq` si `par`, ambele intorc un checksum `int64_t`)
 si o linie in `registry()`. Restul (verificare, statistici, CSV, grafice) merge automat.

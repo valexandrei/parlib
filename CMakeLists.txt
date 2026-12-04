@@ -12,7 +12,7 @@ endif()
 
 find_package(OpenMP REQUIRED)
 
-add_library(parlib src/reduce.cpp)
+add_library(parlib src/reduce.cpp src/scan.cpp)
 target_include_directories(parlib PUBLIC include)
 target_link_libraries(parlib PUBLIC OpenMP::OpenMP_CXX)
 target_link_options(parlib PUBLIC ${OpenMP_CXX_FLAGS})
