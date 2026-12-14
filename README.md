@@ -8,9 +8,9 @@ A library of parallelizable algorithms in plain procedural C++ (no classes), wit
 harness and correctness tests. The goal is to measure, honestly, **when and how much** parallelism
 helps on large inputs, and to document where it does not.
 
-> **Status:** work in progress. `reduce` is implemented end to end (sequential + OpenMP, tests,
-> benchmark, CI). The benchmark supports strong and weak scaling and plotting. More algorithms are
-> planned, see the [roadmap](#roadmap).
+> **Status:** work in progress. `reduce`, `scan` and a merge sort are implemented end to end
+> (sequential + OpenMP, tests, benchmark, CI). The benchmark supports strong and weak scaling and
+> plotting. More algorithms are planned, see the [roadmap](#roadmap).
 
 ## Features
 
@@ -30,7 +30,7 @@ helps on large inputs, and to document where it does not.
 |-----------|:----------:|:------:|:-----:|:---------:|
 | `reduce` (sum) | yes | yes | yes | yes |
 | `scan` (prefix sum) | yes | yes | yes | yes |
-| merge sort / quicksort | planned | planned | | |
+| merge sort | yes | yes (tasks) | yes | yes |
 | matrix multiplication | planned | planned | | |
 | parallel BFS | planned | planned | | |
 
@@ -43,11 +43,22 @@ helps on large inputs, and to document where it does not.
 ├── tests/             correctness tests
 ├── benchmarks/        benchmark harness and CLI
 ├── scripts/           plotting script for benchmark CSVs
+├── gui/               optional Tkinter front-end for the benchmark
 ├── docs/              benchmarking notes (BENCHMARKING.md)
 ├── results/           benchmark output
 ├── .github/workflows/ CI configuration
 └── CMakeLists.txt
 ```
+
+### Optional GUI
+
+A small Tkinter front-end builds the `bench` command line (algorithm, sizes, thread counts,
+scaling mode, OpenMP binding) and runs it. It only launches the C++ executable and shows its output;
+all timing still happens inside the C++ program.
+
+    python gui/bench_gui.py
+
+Requires Python 3 with Tkinter. `matplotlib` is needed for the plot button.
 
 ## Building
 
@@ -106,8 +117,10 @@ Python is used only to draw graphs from the CSV. All timing happens inside the C
 - Warm-up runs are executed and discarded before timing.
 - Each configuration is run several times; the **median** is reported with mean, min, max and
   standard deviation to show how noisy the measurement is.
-- The parallel result is **checked against the sequential result** before it is timed.
-- Results are consumed so the compiler cannot optimize the measured call away.
+- The parallel result is **checked against the sequential result** before it is timed. For `scan` and
+  `sort` this is a checksum over sampled positions; full correctness is covered by the tests.
+- Data generation and buffer allocation are excluded from the timing. For `sort`, the copy of the
+  input (the algorithm sorts a copy) is included, equally for all variants.
 - Only the algorithm call is timed: data generation and allocation are excluded.
 - Timing uses `std::chrono::steady_clock` inside the C++ program.
 - Hardware and toolchain details are saved in the metadata file, since absolute times are only
@@ -127,6 +140,10 @@ the command above.
 - On small inputs the thread start-up overhead can make the parallel version **slower** than the
   sequential one. The time-vs-size plot shows the crossover point.
 - Using more threads than physical cores (hyper-threading) rarely gives linear gains.
+- The two-pass parallel `scan` reads its input twice (16 B/element instead of 12 B), so it is expected
+  to be memory-bound and to scale much worse than `reduce`.
+- The OpenMP merge sort uses a sequential final merge, which limits its scalability (Amdahl's law).
+  A parallel merge is planned.
 
 ## Roadmap
 
@@ -134,8 +151,10 @@ the command above.
 - [x] `reduce` (sequential + OpenMP)
 - [x] Benchmark harness with strong/weak scaling, statistics and plots
 - [x] `scan` (prefix sum)
-- [ ] Sorting: parallel merge sort, quicksort
+- [x] Merge sort (sequential + OpenMP tasks)
+- [x] Optional Tkinter GUI for the benchmark
 - [ ] Matrix multiplication (naive, blocked, parallel)
+- [ ] Parallel merge for the merge sort, compared with `std::sort`
 - [ ] Parallel BFS
 - [ ] Custom `parallel_for` and thread pool, compared with OpenMP
 - [ ] ThreadSanitizer run in CI
