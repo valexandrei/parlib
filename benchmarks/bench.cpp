@@ -4,6 +4,7 @@
 // Exemplu:
 //   ./bench --algo reduce --sizes 1e6,1e7,1e8 --threads auto --runs 10 --out results/reduce.csv
 //           --physical-cores 4 --cpu "Intel i7-xxxx"
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -15,6 +16,7 @@
 #include "bench_common.h"
 #include "parlib/reduce.h"
 #include "parlib/scan.h"
+#include "parlib/sort.h"
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -22,7 +24,7 @@
 
 // ---------------------------------------------------------------- registru de algoritmi
 // Fiecare algoritm: o varianta secventiala si una paralela. Ambele intorc un checksum int64.
-// Pentru un algoritm nou (sort...) adaugi doua adaptoare si o linie in registry().
+// Pentru un algoritm nou adaugi doua adaptoare si o linie in registry().
 struct Algo {
     const char *name;
     const char *variant;  // "omp", "threads", ...
@@ -63,10 +65,64 @@ static int64_t scan_omp_adapter(const int *a, size_t n, int t) {
     return scan_checksum(o.data(), n);
 }
 
+// --- sort: sorteaza o COPIE a datelor (intrarea e const si se reutilizeaza). Copierea intra in timpul
+// masurat, la fel pentru toate variantele. Bufferele (copia si auxiliarul merge sort-ului) sunt
+// refolosite intre apeluri, deci alocarea se intampla in verificare / warm-up, nu in zona masurata.
+struct SortBufs {
+    std::vector<int> work, tmp;
+};
+static SortBufs &sort_bufs(size_t n) {
+    static SortBufs b;
+    if (b.work.size() < n) {
+        b.work.resize(n);
+        b.tmp.resize(n);
+    }
+    return b;
+}
+
+// Checksum O(1): primul, ultimul element si 64 de pozitii egal distantate din vectorul sortat.
+// Doua sortari corecte ale aceleiasi intrari dau acelasi vector, deci acelasi checksum.
+// Corectitudinea completa e verificata in tests/test_sort.cpp.
+static int64_t sort_checksum(const int *v, size_t n) {
+    if (n == 0) return 0;
+    const size_t K = 64;
+    uint64_t h = (uint64_t)(uint32_t)v[0] * 31ULL + (uint64_t)(uint32_t)v[n - 1];
+    for (size_t k = 0; k < K; ++k) h = h * 1000003ULL + (uint64_t)(uint32_t)v[n * k / K];
+    return (int64_t)h;
+}
+
+static int64_t sort_seq_adapter(const int *a, size_t n) {
+    if (n == 0) return 0;
+    SortBufs &b = sort_bufs(n);
+    std::memcpy(b.work.data(), a, n * sizeof(int));
+    sort_merge_seq(b.work.data(), b.tmp.data(), n);
+    return sort_checksum(b.work.data(), n);
+}
+static int64_t sort_omp_adapter(const int *a, size_t n, int t) {
+    if (n == 0) return 0;
+    SortBufs &b = sort_bufs(n);
+    std::memcpy(b.work.data(), a, n * sizeof(int));
+    sort_merge_omp(b.work.data(), b.tmp.data(), n, t);
+    return sort_checksum(b.work.data(), n);
+}
+// std::sort ca baseline secvential (pentru algoritmul "sort_vs_std")
+static int64_t std_sort_adapter(const int *a, size_t n) {
+    if (n == 0) return 0;
+    SortBufs &b = sort_bufs(n);
+    std::memcpy(b.work.data(), a, n * sizeof(int));
+    std::sort(b.work.begin(), b.work.begin() + (std::ptrdiff_t)n);
+    return sort_checksum(b.work.data(), n);
+}
+
+// "sort": baseline = merge sort secvential propriu (masoara scalarea algoritmului).
+// "sort_vs_std": baseline = std::sort (masoara daca merita fata de biblioteca standard).
+// La sort, GB/s nu masoara trafic real de memorie, ci debit de elemente x 4 B; nu il compara cu reduce/scan.
 static const std::vector<Algo> &registry() {
     static const std::vector<Algo> r = {
         {"reduce", "omp", reduce_seq_adapter, reduce_omp_adapter, 4},
         {"scan", "omp", scan_seq_adapter, scan_omp_adapter, 12},
+        {"sort", "omp", sort_seq_adapter, sort_omp_adapter, 4},
+        {"sort_vs_std", "omp", std_sort_adapter, sort_omp_adapter, 4},
     };
     return r;
 }

@@ -12,7 +12,7 @@ endif()
 
 find_package(OpenMP REQUIRED)
 
-add_library(parlib src/reduce.cpp src/scan.cpp)
+add_library(parlib src/reduce.cpp src/scan.cpp src/sort.cpp)
 target_include_directories(parlib PUBLIC include)
 target_link_libraries(parlib PUBLIC OpenMP::OpenMP_CXX)
 target_link_options(parlib PUBLIC ${OpenMP_CXX_FLAGS})
@@ -22,6 +22,15 @@ add_executable(bench benchmarks/bench.cpp)
 target_link_libraries(bench PRIVATE parlib)
 
 enable_testing()
+
 add_executable(test_reduce tests/test_reduce.cpp)
 target_link_libraries(test_reduce PRIVATE parlib)
 add_test(NAME reduce COMMAND test_reduce)
+
+add_executable(test_scan tests/test_scan.cpp)
+target_link_libraries(test_scan PRIVATE parlib)
+add_test(NAME scan COMMAND test_scan)
+
+add_executable(test_sort tests/testsort.cpp)
+target_link_libraries(test_sort PRIVATE parlib)
+add_test(NAME sort COMMAND test_sort)
