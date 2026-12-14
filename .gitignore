@@ -74,3 +74,6 @@ data/
 
 results/*
 !results/.gitkeep
+
+#Python
+__pycache__/
