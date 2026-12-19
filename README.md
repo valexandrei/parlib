@@ -8,9 +8,10 @@ A library of parallelizable algorithms in plain procedural C++ (no classes), wit
 harness and correctness tests. The goal is to measure, honestly, **when and how much** parallelism
 helps on large inputs, and to document where it does not.
 
-> **Status:** work in progress. `reduce`, `scan` and a merge sort are implemented end to end
-> (sequential + OpenMP, tests, benchmark, CI). The benchmark supports strong and weak scaling and
-> plotting. More algorithms are planned, see the [roadmap](#roadmap).
+> **Status:** work in progress. `reduce`, `scan`, merge sort (with and without a parallel merge),
+> matrix multiplication and BFS are implemented end to end (sequential + OpenMP, tests, benchmark,
+> CI). The benchmark supports strong and weak scaling and plotting. More algorithms are planned, see
+> the [roadmap](#roadmap).
 
 ## Features
 
@@ -19,7 +20,8 @@ helps on large inputs, and to document where it does not.
   among threads, several thread counts
 - Benchmark executable with fixed-seed data, warm-up, repeated runs and detailed statistics
 - Strong scaling (fixed input, varying threads) and weak scaling (input grows with threads)
-- Derived metrics: speedup, parallel efficiency, processed GB/s
+- Derived metrics: speedup, parallel efficiency, processed GB/s, and algorithm-specific rates
+  (GFLOP/s for matrix multiplication, MTEPS for BFS)
 - A metadata file next to every result (compiler, OpenMP version, CPU, cores, affinity variables)
 - Plot script for speedup, efficiency, time vs. input size and bandwidth
 - CI on GitHub Actions: build and test with GCC and Clang
@@ -31,8 +33,21 @@ helps on large inputs, and to document where it does not.
 | `reduce` (sum) | yes | yes | yes | yes |
 | `scan` (prefix sum) | yes | yes | yes | yes |
 | merge sort | yes | yes (tasks) | yes | yes |
-| matrix multiplication | planned | planned | | |
-| parallel BFS | planned | planned | | |
+| merge sort with parallel merge | yes | yes (tasks) | yes | yes |
+| matrix multiplication (naive, blocked) | yes | yes | yes | yes |
+| BFS (level-synchronous) | yes | yes | yes | yes |
+
+Notes on the less obvious ones:
+
+- **Merge sort** (`msort_omp`) sorts the two halves in parallel with OpenMP tasks, but the merge
+  step is sequential.
+- **Merge sort with parallel merge** (`msort_omp_pm`) also parallelizes the merge: the larger run is
+  split at its middle, the matching position in the other run is found by binary search, and the two
+  halves are merged as independent tasks.
+- **Matrix multiplication** works on square `n x n` matrices of `double`. The naive version uses the
+  i-j-k loop order; the blocked version computes 64x64 tiles, each owned by a single thread.
+- **BFS** works on graphs in CSR format. Each level is processed in parallel, and a vertex is claimed
+  with an atomic test-and-set so it is added to the next frontier only once.
 
 ## Project layout
 
@@ -74,10 +89,11 @@ The default build type is `Release` (`-O3`). Benchmarking a Debug build is meani
 benchmark prints a warning when it detects one.
 
 **Windows:** works with MinGW (the one bundled with CLion) or WSL. The CMake file passes the OpenMP
-flags to the linker explicitly, which MinGW needs.
+flags to the linker explicitly, which MinGW needs. MSVC is not supported, because the BFS uses
+`omp atomic capture`, which needs OpenMP 3.1 or newer.
 
 **CLion:** open the project folder and create a `Release` CMake profile (CLion only creates `Debug`
-by default). Run the `test_reduce` and `bench` targets with the Release profile selected, and set
+by default). Run the `test_*` and `bench` targets with the Release profile selected, and set
 the working directory of `bench` to the project root. Run with the plain Run button, not the debugger.
 
 ## Running the benchmark
@@ -89,7 +105,7 @@ the working directory of `bench` to the project root. Run with the plain Run but
 
 | Option | Meaning |
 |--------|---------|
-| `--algo` | algorithm to benchmark |
+| `--algo` | algorithm to benchmark (see the list below), or `all` |
 | `--sizes` | comma-separated input sizes (scientific notation allowed) |
 | `--threads` | comma-separated thread counts, or `auto` (1, 2, 4, ... up to the logical maximum) |
 | `--runs` | measured runs per configuration |
@@ -98,6 +114,31 @@ the working directory of `bench` to the project root. Run with the plain Run but
 | `--physical-cores` | physical core count, used to mark the limit on the plots |
 | `--cpu` | CPU name, recorded in the metadata |
 | `--max-mem-mb` | skip configurations that would need more memory than this |
+
+Available algorithms:
+
+| `--algo` | Compares |
+|----------|----------|
+| `reduce`, `scan` | sequential vs. OpenMP |
+| `sort` | own sequential merge sort vs. OpenMP merge sort |
+| `sort_vs_std` | `std::sort` vs. OpenMP merge sort |
+| `msort` | sequential vs. OpenMP merge sort (`src/msort.cpp`) |
+| `msort_pm` | sequential merge sort vs. merge sort with parallel merge |
+| `msort_pm_vs_std` | `std::sort` vs. merge sort with parallel merge |
+| `matmul` | naive sequential vs. naive OpenMP |
+| `matmul_blocked` | blocked sequential vs. blocked OpenMP |
+| `matmul_blocked_vs_naive` | naive sequential vs. blocked OpenMP (total gain) |
+| `bfs` | sequential vs. parallel BFS |
+
+How `--sizes` is interpreted for the newer algorithms:
+
+- `matmul*`: `n = N * N`, the number of elements in one matrix (`1e6` means 1000x1000, `4e6` means
+  2000x2000). Use `strong` scaling only, since the work grows as `N^3`, not linearly with `n`.
+- `bfs`: `n` is the number of vertices; the graph is random with `4 * n` undirected edges
+  (average degree 8).
+
+The CSV has two extra columns at the end, `rate` and `rate_unit` (GFLOP/s for matrix multiplication,
+MTEPS for BFS); they are empty for the other algorithms.
 
 Run `./build/bench --help` for the full list. More details are in
 [`docs/BENCHMARKING.md`](docs/BENCHMARKING.md).
@@ -117,10 +158,11 @@ Python is used only to draw graphs from the CSV. All timing happens inside the C
 - Warm-up runs are executed and discarded before timing.
 - Each configuration is run several times; the **median** is reported with mean, min, max and
   standard deviation to show how noisy the measurement is.
-- The parallel result is **checked against the sequential result** before it is timed. For `scan` and
-  `sort` this is a checksum over sampled positions; full correctness is covered by the tests.
-- Data generation and buffer allocation are excluded from the timing. For `sort`, the copy of the
-  input (the algorithm sorts a copy) is included, equally for all variants.
+- The parallel result is **checked against the sequential result** before it is timed. For `scan`,
+  the sorting algorithms, matrix multiplication and BFS this is a checksum over sampled positions;
+  full correctness is covered by the tests.
+- Data generation and buffer allocation are excluded from the timing. For the sorting algorithms, the
+  copy of the input (the algorithm sorts a copy) is included, equally for all variants.
 - Only the algorithm call is timed: data generation and allocation are excluded.
 - Timing uses `std::chrono::steady_clock` inside the C++ program.
 - Hardware and toolchain details are saved in the metadata file, since absolute times are only
@@ -142,8 +184,14 @@ the command above.
 - Using more threads than physical cores (hyper-threading) rarely gives linear gains.
 - The two-pass parallel `scan` reads its input twice (16 B/element instead of 12 B), so it is expected
   to be memory-bound and to scale much worse than `reduce`.
-- The OpenMP merge sort uses a sequential final merge, which limits its scalability (Amdahl's law).
-  A parallel merge is planned.
+- The plain OpenMP merge sort (`msort_omp`) uses a sequential final merge, which limits its
+  scalability (Amdahl's law). `msort_omp_pm` uses a parallel merge to remove that bottleneck, but
+  merge sort is still largely memory-bound, so do not expect linear speedup.
+- Matrix multiplication is reported in GFLOP/s. The naive version is cache-bound (it walks `B` by
+  columns); the blocked version should be much faster even sequentially, so parallel speedup is most
+  meaningful when compared against the same variant.
+- BFS is level-synchronous and reported in MTEPS. It scales poorly on graphs with few levels or small
+  frontiers, where the cost of synchronizing every level dominates.
 
 ## Roadmap
 
@@ -153,9 +201,9 @@ the command above.
 - [x] `scan` (prefix sum)
 - [x] Merge sort (sequential + OpenMP tasks)
 - [x] Optional Tkinter GUI for the benchmark
-- [ ] Matrix multiplication (naive, blocked, parallel)
-- [ ] Parallel merge for the merge sort, compared with `std::sort`
-- [ ] Parallel BFS
+- [x] Matrix multiplication (naive, blocked, parallel)
+- [x] Parallel merge for the merge sort, compared with `std::sort`
+- [x] Parallel BFS
 - [ ] Custom `parallel_for` and thread pool, compared with OpenMP
 - [ ] ThreadSanitizer run in CI
 - [ ] Published results on several machines and compilers
