@@ -12,13 +12,19 @@ endif()
 
 find_package(OpenMP REQUIRED)
 
-add_library(parlib src/reduce.cpp src/scan.cpp src/sort.cpp)
+add_library(parlib src/reduce.cpp src/scan.cpp src/sort.cpp
+        src/msort.cpp
+        src/matmul.cpp
+        src/bfs.cpp)
 target_include_directories(parlib PUBLIC include)
 target_link_libraries(parlib PUBLIC OpenMP::OpenMP_CXX)
 target_link_options(parlib PUBLIC ${OpenMP_CXX_FLAGS})
 target_compile_options(parlib PRIVATE -Wall -Wextra)
 
-add_executable(bench benchmarks/bench.cpp)
+add_executable(bench benchmarks/bench.cpp
+        include/parlib/msort.h
+        include/parlib/matmul.h
+        include/parlib/bfs.h)
 target_link_libraries(bench PRIVATE parlib)
 
 enable_testing()
@@ -34,3 +40,15 @@ add_test(NAME scan COMMAND test_scan)
 add_executable(test_sort tests/testsort.cpp)
 target_link_libraries(test_sort PRIVATE parlib)
 add_test(NAME sort COMMAND test_sort)
+
+add_executable(test_matmul tests/test_matmul.cpp)
+target_link_libraries(test_matmul PRIVATE parlib)
+add_test(NAME matmul COMMAND test_matmul)
+
+add_executable(test_bfs tests/test_bfs.cpp)
+target_link_libraries(test_bfs PRIVATE parlib)
+add_test(NAME bfs COMMAND test_bfs)
+
+add_executable(test_msort tests/test_msort.cpp)
+target_link_libraries(test_msort PRIVATE parlib)
+add_test(NAME msort COMMAND test_msort)

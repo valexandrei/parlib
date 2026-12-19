@@ -4,7 +4,15 @@
 // Exemplu:
 //   ./bench --algo reduce --sizes 1e6,1e7,1e8 --threads auto --runs 10 --out results/reduce.csv
 //           --physical-cores 4 --cpu "Intel i7-xxxx"
+//
+// Interpretarea lui --sizes difera putin pentru algoritmii noi:
+//   matmul*  : n = numarul de elemente al unei matrici (N*N); dimensiunea matricii e N = sqrt(n).
+//              ex. 1e6 -> 1000x1000, 4e6 -> 2000x2000. Metrica: GFLOP/s (2*N^3 / timp).
+//              Weak scaling nu e potrivit (munca creste ca N^3, nu liniar cu n): foloseste strong.
+//   bfs      : n = numarul de noduri; graf aleator cu 4*n muchii neorientate (grad mediu 8).
+//              Metrica: MTEPS (milioane de adiacente parcurse / secunda).
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -14,6 +22,9 @@
 #include <vector>
 
 #include "bench_common.h"
+#include "parlib/bfs.h"
+#include "parlib/matmul.h"
+#include "parlib/msort.h"
 #include "parlib/reduce.h"
 #include "parlib/scan.h"
 #include "parlib/sort.h"
@@ -30,7 +41,12 @@ struct Algo {
     const char *variant;  // "omp", "threads", ...
     int64_t (*seq)(const int *, size_t);
     int64_t (*par)(const int *, size_t, int);
-    int bytes_per_elem;  // trafic util de memorie pe element, folosit pentru GB/s
+    int bytes_per_elem;  // trafic util de memorie pe element, folosit pentru GB/s (0 = nu se aplica)
+    // Optional: metrica proprie (GFLOP/s, MTEPS). work(n) = unitati de munca pe o rulare;
+    // rata = work / timp / rate_div. Daca work == nullptr, coloanele rate/rate_unit raman goale.
+    const char *rate_unit = nullptr;
+    double rate_div = 1.0;
+    double (*work)(size_t) = nullptr;
 };
 
 static int64_t reduce_seq_adapter(const int *a, size_t n) { return (int64_t)reduce_sum_seq(a, n); }
@@ -82,7 +98,7 @@ static SortBufs &sort_bufs(size_t n) {
 
 // Checksum O(1): primul, ultimul element si 64 de pozitii egal distantate din vectorul sortat.
 // Doua sortari corecte ale aceleiasi intrari dau acelasi vector, deci acelasi checksum.
-// Corectitudinea completa e verificata in tests/test_sort.cpp.
+// Corectitudinea completa e verificata in tests/test_sort.cpp si tests/test_msort.cpp.
 static int64_t sort_checksum(const int *v, size_t n) {
     if (n == 0) return 0;
     const size_t K = 64;
@@ -105,7 +121,7 @@ static int64_t sort_omp_adapter(const int *a, size_t n, int t) {
     sort_merge_omp(b.work.data(), b.tmp.data(), n, t);
     return sort_checksum(b.work.data(), n);
 }
-// std::sort ca baseline secvential (pentru algoritmul "sort_vs_std")
+// std::sort ca baseline secvential (pentru algoritmii "sort_vs_std" si "msort_pm_vs_std")
 static int64_t std_sort_adapter(const int *a, size_t n) {
     if (n == 0) return 0;
     SortBufs &b = sort_bufs(n);
@@ -114,8 +130,139 @@ static int64_t std_sort_adapter(const int *a, size_t n) {
     return sort_checksum(b.work.data(), n);
 }
 
+// --- msort (src/msort.cpp): merge sort cu ping-pong; msort_omp = merge final secvential,
+// msort_omp_pm = merge paralel. Acelasi tipar ca la sort (copie a datelor, buffere refolosite).
+static int64_t msort_seq_adapter(const int *a, size_t n) {
+    if (n == 0) return 0;
+    SortBufs &b = sort_bufs(n);
+    std::memcpy(b.work.data(), a, n * sizeof(int));
+    msort_seq(b.work.data(), b.tmp.data(), n);
+    return sort_checksum(b.work.data(), n);
+}
+static int64_t msort_omp_adapter(const int *a, size_t n, int t) {
+    if (n == 0) return 0;
+    SortBufs &b = sort_bufs(n);
+    std::memcpy(b.work.data(), a, n * sizeof(int));
+    msort_omp(b.work.data(), b.tmp.data(), n, t);
+    return sort_checksum(b.work.data(), n);
+}
+static int64_t msort_pm_adapter(const int *a, size_t n, int t) {
+    if (n == 0) return 0;
+    SortBufs &b = sort_bufs(n);
+    std::memcpy(b.work.data(), a, n * sizeof(int));
+    msort_omp_pm(b.work.data(), b.tmp.data(), n, t);
+    return sort_checksum(b.work.data(), n);
+}
+
+// --- matmul: n (din harness) = N*N elemente; matricile A, B (double, valori intregi 0..3) se genereaza
+// deterministic in interior, independent de datele harness-ului, si se refolosesc intre apeluri.
+// Valorile sunt intregi mici, deci sumele sunt exacte in double: naive si blocked dau acelasi rezultat.
+struct MatBufs {
+    size_t N = 0;
+    std::vector<double> A, B, C;
+};
+static size_t mat_dim(size_t n) {
+    size_t N = (size_t)std::sqrt((double)n);
+    return N < 1 ? 1 : N;
+}
+static MatBufs &mat_bufs(size_t n) {
+    static MatBufs m;
+    const size_t N = mat_dim(n);
+    if (m.N != N) {
+        m.N = N;
+        m.A.assign(N * N, 0.0);
+        m.B.assign(N * N, 0.0);
+        m.C.assign(N * N, 0.0);
+        uint64_t s = 88172645463325252ULL;  // xorshift64
+        auto next = [&s]() {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            return s;
+        };
+        for (size_t i = 0; i < N * N; ++i) m.A[i] = (double)((next() >> 33) % 4);
+        for (size_t i = 0; i < N * N; ++i) m.B[i] = (double)((next() >> 33) % 4);
+    }
+    return m;
+}
+// Checksum O(1): 64 de pozitii egal distantate din C (valorile sunt intregi exacte).
+static int64_t mat_checksum(const double *C, size_t N) {
+    const size_t tot = N * N;
+    const size_t K = 64;
+    uint64_t h = (uint64_t)C[tot - 1];
+    for (size_t k = 0; k < K; ++k) h = h * 1000003ULL + (uint64_t)C[tot * k / K];
+    return (int64_t)h;
+}
+static double matmul_work(size_t n) {
+    const double N = (double)mat_dim(n);
+    return 2.0 * N * N * N;  // N^3 inmultiri + N^3 adunari
+}
+
+static int64_t matmul_naive_seq_adapter(const int *, size_t n) {
+    MatBufs &m = mat_bufs(n);
+    matmul_naive_seq(m.A.data(), m.B.data(), m.C.data(), m.N);
+    return mat_checksum(m.C.data(), m.N);
+}
+static int64_t matmul_naive_omp_adapter(const int *, size_t n, int t) {
+    MatBufs &m = mat_bufs(n);
+    matmul_naive_omp(m.A.data(), m.B.data(), m.C.data(), m.N, t);
+    return mat_checksum(m.C.data(), m.N);
+}
+static int64_t matmul_blocked_seq_adapter(const int *, size_t n) {
+    MatBufs &m = mat_bufs(n);
+    matmul_blocked_seq(m.A.data(), m.B.data(), m.C.data(), m.N);
+    return mat_checksum(m.C.data(), m.N);
+}
+static int64_t matmul_blocked_omp_adapter(const int *, size_t n, int t) {
+    MatBufs &m = mat_bufs(n);
+    matmul_blocked_omp(m.A.data(), m.B.data(), m.C.data(), m.N, t);
+    return mat_checksum(m.C.data(), m.N);
+}
+
+// --- bfs: n (din harness) = numar de noduri; graf aleator cu 4*n muchii neorientate, construit o
+// singura data per dimensiune (in verificare / warm-up). Sursa = nodul 0. Distantele BFS sunt unice,
+// deci seq si omp trebuie sa dea acelasi checksum.
+static const size_t BFS_EDGES_PER_VERTEX = 4;
+struct BfsBufs {
+    size_t n = 0;
+    Graph g;
+    std::vector<int> dist;
+};
+static BfsBufs &bfs_bufs(size_t n) {
+    static BfsBufs b;
+    if (b.n != n) {
+        b.g = graph_random((int)n, n * BFS_EDGES_PER_VERTEX, 777);
+        b.dist.assign(n, 0);
+        b.n = n;
+    }
+    return b;
+}
+// Checksum O(1): 64 de pozitii egal distantate + ultimul nod (dist = -1 pentru noduri inaccesibile).
+static int64_t bfs_checksum(const int *d, size_t n) {
+    const size_t K = 64;
+    uint64_t h = (uint64_t)(uint32_t)d[n - 1];
+    for (size_t k = 0; k < K; ++k) h = h * 1000003ULL + (uint64_t)(uint32_t)d[n * k / K];
+    return (int64_t)h;
+}
+static double bfs_work(size_t n) { return 2.0 * (double)n * (double)BFS_EDGES_PER_VERTEX; }  // intrari in adj
+
+static int64_t bfs_seq_adapter(const int *, size_t n) {
+    if (n == 0) return 0;
+    BfsBufs &b = bfs_bufs(n);
+    bfs_seq(b.g, 0, b.dist.data());
+    return bfs_checksum(b.dist.data(), n);
+}
+static int64_t bfs_omp_adapter(const int *, size_t n, int t) {
+    if (n == 0) return 0;
+    BfsBufs &b = bfs_bufs(n);
+    bfs_omp(b.g, 0, b.dist.data(), t);
+    return bfs_checksum(b.dist.data(), n);
+}
+
 // "sort": baseline = merge sort secvential propriu (masoara scalarea algoritmului).
 // "sort_vs_std": baseline = std::sort (masoara daca merita fata de biblioteca standard).
+// "msort", "msort_pm", "msort_pm_vs_std": la fel, pentru src/msort.cpp (variant = "omp" / "omp_pm").
+// "matmul_blocked_vs_naive": baseline = naiv secvential, paralel = blocked (castigul total).
 // La sort, GB/s nu masoara trafic real de memorie, ci debit de elemente x 4 B; nu il compara cu reduce/scan.
 static const std::vector<Algo> &registry() {
     static const std::vector<Algo> r = {
@@ -123,6 +270,15 @@ static const std::vector<Algo> &registry() {
         {"scan", "omp", scan_seq_adapter, scan_omp_adapter, 12},
         {"sort", "omp", sort_seq_adapter, sort_omp_adapter, 4},
         {"sort_vs_std", "omp", std_sort_adapter, sort_omp_adapter, 4},
+        {"msort", "omp", msort_seq_adapter, msort_omp_adapter, 4},
+        {"msort_pm", "omp_pm", msort_seq_adapter, msort_pm_adapter, 4},
+        {"msort_pm_vs_std", "omp_pm", std_sort_adapter, msort_pm_adapter, 4},
+        {"matmul", "omp", matmul_naive_seq_adapter, matmul_naive_omp_adapter, 0, "GFLOP/s", 1e9, matmul_work},
+        {"matmul_blocked", "omp", matmul_blocked_seq_adapter, matmul_blocked_omp_adapter, 0, "GFLOP/s", 1e9,
+         matmul_work},
+        {"matmul_blocked_vs_naive", "omp", matmul_naive_seq_adapter, matmul_blocked_omp_adapter, 0, "GFLOP/s", 1e9,
+         matmul_work},
+        {"bfs", "omp", bfs_seq_adapter, bfs_omp_adapter, 0, "MTEPS", 1e6, bfs_work},
     };
     return r;
 }
@@ -148,9 +304,12 @@ static void usage() {
     std::puts(
         "Utilizare: bench [optiuni]\n"
         "  --algo NAME|all        algoritmul (implicit: all)\n"
+        "                         reduce, scan, sort, sort_vs_std, msort, msort_pm, msort_pm_vs_std,\n"
+        "                         matmul, matmul_blocked, matmul_blocked_vs_naive, bfs\n"
         "  --sizes 1e6,1e7,...    dimensiuni de input (in weak scaling: dimensiunea per thread)\n"
+        "                         matmul*: n = N*N (1e6 -> 1000x1000); bfs: n = noduri (4n muchii)\n"
         "  --threads auto|1,2,4   numar de thread-uri (auto = 1,2,4,...,max logice)\n"
-        "  --scaling strong|weak  strong: n fix; weak: n = baza * thread-uri\n"
+        "  --scaling strong|weak  strong: n fix; weak: n = baza * thread-uri (nu pentru matmul)\n"
         "  --runs N               rulari masurate (implicit 10)\n"
         "  --warmup N             rulari de incalzire (implicit 2)\n"
         "  --min-sample-ms X      durata minima a unei probe, in ms (implicit 2; apelurile scurte se repeta)\n"
@@ -248,26 +407,32 @@ static void write_metadata(const Args &a, const std::vector<int> &threads, const
 }
 
 // ---------------------------------------------------------------- iesire
+// Coloanele rate / rate_unit sunt adaugate la SFARSIT (GFLOP/s, MTEPS); raman goale pentru
+// algoritmii fara metrica proprie, ca scripturile care citesc coloanele vechi sa mearga neschimbat.
 static const char *CSV_HEADER =
     "algo,variant,scaling,n,threads,runs,median_ms,mean_ms,min_ms,max_ms,stddev_ms,"
-    "speedup,efficiency,speedup_vs_t1,weak_efficiency,gb_per_s\n";
+    "speedup,efficiency,speedup_vs_t1,weak_efficiency,gb_per_s,rate,rate_unit\n";
 
 static void emit(FILE *csv, const Algo &al, const char *variant, const char *scaling, size_t n, int t,
                  int runs, const bench::Stats &s, double speedup, double eff, double sp_t1, double weak_eff) {
     const double gbps = (double)n * al.bytes_per_elem / (s.median * 1e-3) / 1e9;
+    const double rate = al.work ? al.work(n) / (s.median * 1e-3) / al.rate_div : -1.0;
     std::fprintf(csv, "%s,%s,%s,%zu,%d,%d,%.6f,%.6f,%.6f,%.6f,%.6f,%.4f,%.4f,", al.name, variant, scaling, n, t, runs,
                  s.median, s.mean, s.min, s.max, s.stddev, speedup, eff);
     if (sp_t1 >= 0) std::fprintf(csv, "%.4f", sp_t1);
     std::fputc(',', csv);
     if (weak_eff >= 0) std::fprintf(csv, "%.4f", weak_eff);
-    std::fprintf(csv, ",%.3f\n", gbps);
+    std::fprintf(csv, ",%.3f", gbps);
+    if (rate >= 0) std::fprintf(csv, ",%.3f,%s\n", rate, al.rate_unit);
+    else std::fputs(",,\n", csv);
     std::fflush(csv);
 
     std::printf("%-8s %-4s n=%-11zu t=%-3d median=%9.3f ms  sd=%7.3f  speedup=%5.2fx  eff=%5.1f%%", al.name, variant, n, t,
                 s.median, s.stddev, speedup, eff * 100.0);
     if (sp_t1 >= 0) std::printf("  vs_t1=%5.2fx", sp_t1);
     if (weak_eff >= 0) std::printf("  weak_eff=%5.1f%%", weak_eff * 100.0);
-    std::printf("  %6.2f GB/s\n", gbps);
+    if (rate >= 0) std::printf("  %8.2f %s\n", rate, al.rate_unit);
+    else std::printf("  %6.2f GB/s\n", gbps);
     std::fflush(stdout);
 }
 
@@ -379,4 +544,4 @@ int main(int argc, char **argv) {
     }
     if (rc == 0) std::printf("\nscris: %s si %s\n", args.out.c_str(), meta_path.c_str());
     return rc;
-}
+}`
