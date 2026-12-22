@@ -8,14 +8,14 @@ A library of parallelizable algorithms in plain procedural C++ (no classes), wit
 harness and correctness tests. The goal is to measure, honestly, **when and how much** parallelism
 helps on large inputs, and to document where it does not.
 
-> **Status:** work in progress. `reduce`, `scan`, merge sort (with and without a parallel merge),
-> matrix multiplication and BFS are implemented end to end (sequential + OpenMP, tests, benchmark,
-> CI). The benchmark supports strong and weak scaling and plotting. More algorithms are planned, see
-> the [roadmap](#roadmap).
+> **Status:** `reduce`, `scan`, merge sort, matrix multiplication and BFS are implemented with
+> sequential, OpenMP and custom thread pool versions, with tests and benchmarks. See the
+> [results](#results) and the [roadmap](#roadmap).
 
 ## Features
 
-- Sequential reference and OpenMP version of each algorithm, with a uniform interface
+- Sequential reference, OpenMP version and thread pool version of each algorithm
+- Custom work-stealing thread pool with nested fork-join and `parallel_for`
 - Correctness tests against the sequential version: edge cases, sizes that do not divide evenly
   among threads, several thread counts
 - Benchmark executable with fixed-seed data, warm-up, repeated runs and detailed statistics
@@ -24,18 +24,19 @@ helps on large inputs, and to document where it does not.
   (GFLOP/s for matrix multiplication, MTEPS for BFS)
 - A metadata file next to every result (compiler, OpenMP version, CPU, cores, affinity variables)
 - Plot script for speedup, efficiency, time vs. input size and bandwidth
-- CI on GitHub Actions: build and test with GCC and Clang
+- CI on GitHub Actions: build and test with GCC and Clang, plus a ThreadSanitizer run for the
+  thread pool
 
 ## Algorithms
 
-| Algorithm | Sequential | OpenMP | Tests | Benchmark |
-|-----------|:----------:|:------:|:-----:|:---------:|
-| `reduce` (sum) | yes | yes | yes | yes |
-| `scan` (prefix sum) | yes | yes | yes | yes |
-| merge sort | yes | yes (tasks) | yes | yes |
-| merge sort with parallel merge | yes | yes (tasks) | yes | yes |
-| matrix multiplication (naive, blocked) | yes | yes | yes | yes |
-| BFS (level-synchronous) | yes | yes | yes | yes |
+| Algorithm | Sequential | OpenMP | Thread pool | Tests | Benchmark |
+|-----------|:----------:|:------:|:-----------:|:-----:|:---------:|
+| `reduce` (sum) | yes | yes | yes | yes | yes |
+| `scan` (prefix sum) | yes | yes | yes | yes | yes |
+| merge sort | yes | yes (tasks) | | yes | yes |
+| merge sort with parallel merge | yes | yes (tasks) | yes | yes | yes |
+| matrix multiplication (naive, blocked) | yes | yes | yes | yes | yes |
+| BFS (level-synchronous) | yes | yes | yes | yes | yes |
 
 Notes on the less obvious ones:
 
@@ -48,6 +49,9 @@ Notes on the less obvious ones:
   i-j-k loop order; the blocked version computes 64x64 tiles, each owned by a single thread.
 - **BFS** works on graphs in CSR format. Each level is processed in parallel, and a vertex is claimed
   with an atomic test-and-set so it is added to the next frontier only once.
+
+- **Thread pool** (`thread_pool.h`) gives each worker its own deque; idle workers steal tasks from
+  the others, and tasks can spawn and wait for subtasks.
 
 ## Project layout
 
@@ -129,6 +133,10 @@ Available algorithms:
 | `matmul_blocked` | blocked sequential vs. blocked OpenMP |
 | `matmul_blocked_vs_naive` | naive sequential vs. blocked OpenMP (total gain) |
 | `bfs` | sequential vs. parallel BFS |
+| `reduce_pool`, `scan_pool`, `bfs_pool` | sequential vs. thread pool |
+| `msort_pool`, `msort_pool_vs_std` | merge sort or `std::sort` vs. thread pool merge sort |
+| `matmul_pool`, `matmul_blocked_pool` | sequential vs. thread pool, same variant |
+| `matmul_blocked_pool_vs_naive` | naive sequential vs. blocked thread pool |
 
 How `--sizes` is interpreted for the newer algorithms:
 
@@ -170,9 +178,49 @@ Python is used only to draw graphs from the CSV. All timing happens inside the C
 
 ## Results
 
-Benchmark results are not included in the repository yet. Output generated on the author's machine is
-intentionally not committed for now. To get numbers for your own hardware, build in Release and run
-the command above.
+Measured on one machine: Intel Core i7-8750H (6 cores, 12 threads), Windows, GCC 13.1.0, Release
+build, on AC power. Raw CSVs and metadata are in [`results/`](results/). Times are medians.
+
+### Merge sort: speedup over sequential
+
+| Elements | Threads | `msort` (OpenMP) | `msort_pm` (OpenMP) | `msort_pool` |
+|----------|--------:|-----------------:|--------------------:|-------------:|
+| 1e6 | 4 | 2.30x | 2.28x | 3.44x |
+| 1e6 | 12 | 4.60x | 4.36x | 6.61x |
+| 1e7 | 4 | 2.24x | 2.19x | 3.31x |
+| 1e7 | 12 | 4.49x | 4.08x | 5.67x |
+
+The thread pool version was the fastest in all four cases.
+
+### Matrix multiplication, 1000x1000 (ms)
+
+| Variant | 1 thread | 4 threads | 8 threads | 12 threads |
+|---------|---------:|----------:|----------:|-----------:|
+| naive, OpenMP | 1924 | 585 | 516 | 848 |
+| naive, pool | 1695 | 460 | 418 | 775 |
+| blocked, OpenMP | 324 | 101 | 76 | 64 |
+| blocked, pool | 315 | 95 | 71 | 70 |
+
+Blocking alone is about 5x faster than the naive version on one thread. The naive version gets
+slower from 8 to 12 threads, probably because hyper-threads compete for the same caches. The naive
+sequential baseline varied between 1.70 s and 1.94 s across runs, so small differences between
+OpenMP and the pool are not significant there.
+
+### BFS, 12 threads
+
+| Vertices | OpenMP: ms (speedup) | Pool: ms (speedup) |
+|----------|---------------------:|-------------------:|
+| 1e6 | 43 (2.76x) | 28 (3.55x) |
+| 1e7 | 657 (3.04x) | 551 (2.89x) |
+
+Speedup is relative to the sequential run in the same benchmark. That baseline differed by about 20%
+between the two runs, so at 1e7 there is no clear winner.
+
+### reduce and scan, 1e7 elements
+
+- `reduce` peaks at about 2.2-2.3x in both versions, consistent with a memory bandwidth limit.
+- Neither parallel `scan` beats the sequential one. At 12 threads: sequential 7.6 ms, OpenMP 8.9 ms,
+  pool 8.8 ms.
 
 ## Notes on expected behavior
 
@@ -204,8 +252,8 @@ the command above.
 - [x] Matrix multiplication (naive, blocked, parallel)
 - [x] Parallel merge for the merge sort, compared with `std::sort`
 - [x] Parallel BFS
-- [ ] Custom `parallel_for` and thread pool, compared with OpenMP
-- [ ] ThreadSanitizer run in CI
+- [x] Custom `parallel_for` and thread pool, compared with OpenMP
+- [x] ThreadSanitizer run in CI
 - [ ] Published results on several machines and compilers
 
 ## License
