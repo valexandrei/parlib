@@ -11,6 +11,10 @@
 //              Weak scaling nu e potrivit (munca creste ca N^3, nu liniar cu n): foloseste strong.
 //   bfs      : n = numarul de noduri; graf aleator cu 4*n muchii neorientate (grad mediu 8).
 //              Metrica: MTEPS (milioane de adiacente parcurse / secunda).
+//
+// Variantele "pool" ruleaza pe thread pool-ul propriu cu work stealing (src/thread_pool.cpp);
+// variantele "omp" ruleaza pe OpenMP. Aceleasi date, acelasi baseline secvential, deci CSV-urile
+// sunt direct comparabile.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -38,7 +42,7 @@
 // Pentru un algoritm nou adaugi doua adaptoare si o linie in registry().
 struct Algo {
     const char *name;
-    const char *variant;  // "omp", "threads", ...
+    const char *variant;  // "omp", "pool", ...
     int64_t (*seq)(const int *, size_t);
     int64_t (*par)(const int *, size_t, int);
     int bytes_per_elem;  // trafic util de memorie pe element, folosit pentru GB/s (0 = nu se aplica)
@@ -121,7 +125,7 @@ static int64_t sort_omp_adapter(const int *a, size_t n, int t) {
     sort_merge_omp(b.work.data(), b.tmp.data(), n, t);
     return sort_checksum(b.work.data(), n);
 }
-// std::sort ca baseline secvential (pentru algoritmii "sort_vs_std" si "msort_pm_vs_std")
+// std::sort ca baseline secvential (pentru algoritmii "sort_vs_std", "msort_pm_vs_std", "msort_pool_vs_std")
 static int64_t std_sort_adapter(const int *a, size_t n) {
     if (n == 0) return 0;
     SortBufs &b = sort_bufs(n);
@@ -259,9 +263,14 @@ static int64_t bfs_omp_adapter(const int *, size_t n, int t) {
     return bfs_checksum(b.dist.data(), n);
 }
 
+// --- variantele pe thread pool-ul propriu (reduce_pool, scan_pool, msort_pool, matmul*_pool, bfs_pool).
+// Trebuie inclus dupa adaptoarele de mai sus: foloseste bufferele si checksum-urile lor.
+#include "bench_pool.h"
+
 // "sort": baseline = merge sort secvential propriu (masoara scalarea algoritmului).
 // "sort_vs_std": baseline = std::sort (masoara daca merita fata de biblioteca standard).
 // "msort", "msort_pm", "msort_pm_vs_std": la fel, pentru src/msort.cpp (variant = "omp" / "omp_pm").
+// "*_pool": aceiasi algoritmi pe thread pool-ul propriu (variant = "pool").
 // "matmul_blocked_vs_naive": baseline = naiv secvential, paralel = blocked (castigul total).
 // La sort, GB/s nu masoara trafic real de memorie, ci debit de elemente x 4 B; nu il compara cu reduce/scan.
 static const std::vector<Algo> &registry() {
@@ -279,6 +288,17 @@ static const std::vector<Algo> &registry() {
         {"matmul_blocked_vs_naive", "omp", matmul_naive_seq_adapter, matmul_blocked_omp_adapter, 0, "GFLOP/s", 1e9,
          matmul_work},
         {"bfs", "omp", bfs_seq_adapter, bfs_omp_adapter, 0, "MTEPS", 1e6, bfs_work},
+        // --- thread pool propriu (work stealing)
+        {"reduce_pool", "pool", reduce_seq_adapter, reduce_pool_adapter, 4},
+        {"scan_pool", "pool", scan_seq_adapter, scan_pool_adapter, 12},
+        {"msort_pool", "pool", msort_seq_adapter, msort_pool_adapter, 4},
+        {"msort_pool_vs_std", "pool", std_sort_adapter, msort_pool_adapter, 4},
+        {"matmul_pool", "pool", matmul_naive_seq_adapter, matmul_naive_pool_adapter, 0, "GFLOP/s", 1e9, matmul_work},
+        {"matmul_blocked_pool", "pool", matmul_blocked_seq_adapter, matmul_blocked_pool_adapter, 0, "GFLOP/s", 1e9,
+         matmul_work},
+        {"matmul_blocked_pool_vs_naive", "pool", matmul_naive_seq_adapter, matmul_blocked_pool_adapter, 0, "GFLOP/s",
+         1e9, matmul_work},
+        {"bfs_pool", "pool", bfs_seq_adapter, bfs_pool_adapter, 0, "MTEPS", 1e6, bfs_work},
     };
     return r;
 }
@@ -306,6 +326,8 @@ static void usage() {
         "  --algo NAME|all        algoritmul (implicit: all)\n"
         "                         reduce, scan, sort, sort_vs_std, msort, msort_pm, msort_pm_vs_std,\n"
         "                         matmul, matmul_blocked, matmul_blocked_vs_naive, bfs\n"
+        "                         pe thread pool propriu: reduce_pool, scan_pool, msort_pool, msort_pool_vs_std,\n"
+        "                         matmul_pool, matmul_blocked_pool, matmul_blocked_pool_vs_naive, bfs_pool\n"
         "  --sizes 1e6,1e7,...    dimensiuni de input (in weak scaling: dimensiunea per thread)\n"
         "                         matmul*: n = N*N (1e6 -> 1000x1000); bfs: n = noduri (4n muchii)\n"
         "  --threads auto|1,2,4   numar de thread-uri (auto = 1,2,4,...,max logice)\n"

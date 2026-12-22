@@ -1,0 +1,7 @@
+algo,variant,scaling,n,threads,runs,median_ms,mean_ms,min_ms,max_ms,stddev_ms,speedup,efficiency,speedup_vs_t1,weak_efficiency,gb_per_s,rate,rate_unit
+matmul_blocked_vs_naive,seq,strong,1000000,1,7,1654.074900,1653.947600,1644.723100,1661.804500,6.942315,1.0000,1.0000,,,0.000,1.209,GFLOP/s
+matmul_blocked_vs_naive,omp,strong,1000000,1,7,320.554600,321.960129,316.511600,327.086300,4.304300,5.1600,5.1600,1.0000,,0.000,6.239,GFLOP/s
+matmul_blocked_vs_naive,omp,strong,1000000,2,7,179.437800,181.307600,171.551700,199.811300,8.812669,9.2181,4.6090,1.7864,,0.000,11.146,GFLOP/s
+matmul_blocked_vs_naive,omp,strong,1000000,4,7,99.563800,99.990686,92.234700,110.493900,5.667456,16.6132,4.1533,3.2196,,0.000,20.088,GFLOP/s
+matmul_blocked_vs_naive,omp,strong,1000000,8,7,75.936700,75.138043,70.919000,77.982100,2.274290,21.7823,2.7228,4.2213,,0.000,26.338,GFLOP/s
+matmul_blocked_vs_naive,omp,strong,1000000,12,7,62.699200,62.765671,62.312700,63.243000,0.323768,26.3811,2.1984,5.1126,,0.000,31.898,GFLOP/s

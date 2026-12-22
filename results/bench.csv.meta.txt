@@ -1,0 +1,18 @@
+data_rulare: 2026-12-03 14:46:29
+os: Windows
+compilator: GCC 13.1.0
+build_optimizat: da
+openmp: 201511
+cpu: unknown
+nuclee_fizice: 0
+thread_uri_logice: 12
+OMP_PROC_BIND: (nesetat)
+OMP_PLACES: (nesetat)
+OMP_NUM_THREADS: (nesetat)
+scaling: strong
+runs: 10
+warmup: 2
+seed: 12345
+sizes: 1000000 10000000
+threads: 1 2 4 8 12
+nota: 

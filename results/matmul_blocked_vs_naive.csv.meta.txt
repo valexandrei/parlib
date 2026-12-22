@@ -1,0 +1,19 @@
+data_rulare: 2026-12-22 13:20:21
+os: Windows
+compilator: GCC 13.1.0
+build_optimizat: da
+openmp: 201511
+cpu: Intel Core i7-8750H
+nuclee_fizice: 6
+thread_uri_logice: 12
+OMP_PROC_BIND: (nesetat)
+OMP_PLACES: (nesetat)
+OMP_NUM_THREADS: (nesetat)
+scaling: strong
+runs: 7
+warmup: 2
+min_sample_ms: 2.00
+seed: 12345
+sizes: 1000000
+threads: 1 2 4 8 12
+nota: 
