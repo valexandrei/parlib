@@ -10,7 +10,8 @@ helps on large inputs, and to document where it does not.
 
 > **Status:** `reduce`, `scan`, merge sort, matrix multiplication and BFS are implemented with
 > sequential, OpenMP and custom thread pool versions, with tests and benchmarks. See the
-> [results](#results) and the [roadmap](#roadmap).
+> [results](#results), the [conclusions](#conclusions)
+> and the [roadmap](#roadmap).
 
 ## Features
 
@@ -222,6 +223,37 @@ between the two runs, so at 1e7 there is no clear winner.
 - Neither parallel `scan` beats the sequential one. At 12 threads: sequential 7.6 ms, OpenMP 8.9 ms,
   pool 8.8 ms.
 
+## Conclusions
+
+These describe how the parallel versions behaved on the machine above. Other hardware and compilers
+may behave differently.
+
+| Algorithm | Behavior | Likely limit |
+|-----------|----------|--------------|
+| `reduce` | modest gain, about 2.2x at 1e7 | memory bandwidth |
+| `scan` | no gain over sequential | extra pass and memory bandwidth |
+| merge sort | good gain, best with the thread pool (5.7-6.6x) | merging and memory traffic |
+| matrix multiplication, naive | scales up to 8 threads, then gets slower | cache misses |
+| matrix multiplication, blocked | scales up to 8-12 threads (about 4.6-5x) | 6 physical cores |
+| BFS | about 3x at 12 threads | overhead of the parallel version |
+
+- **More threads is not always faster.** Past the 6 physical cores the gains are small for most
+  algorithms, and naive matrix multiplication loses a lot at 12 threads.
+- **The sequential algorithm matters as much as the thread count.** Blocked matrix multiplication is
+  about 5x faster than the naive one on a single thread, and about 26x faster with 12 threads.
+- **Compare against a strong baseline.** `std::sort` is faster than the merge sort used here on one
+  thread. Against `std::sort`, the best speedup at 12 threads drops to 4.2-4.7x (thread pool) and
+  2.5-3.6x (OpenMP).
+- **A parallel merge did not help by itself in OpenMP.** `msort_pm` was no faster than `msort`, which
+  merges sequentially at each node. The thread pool merge sort, which also merges in parallel, was
+  clearly faster. The cause of the difference has not been profiled.
+- **Parallel BFS pays an overhead first.** On one thread it is slower than the sequential BFS
+  (speedup 0.56-0.72x), so it needs several threads just to break even.
+- **OpenMP and the custom pool are close** for `scan`, `reduce` at 1e7 and matrix multiplication.
+  The pool is clearly ahead in merge sort.
+- **Very short runs are unreliable.** At 1e6 elements `reduce` and `scan` finish in under 1 ms, so
+  their speedups are mostly affected by overhead and noise.
+
 ## Notes on expected behavior
 
 - `reduce` does very little work per element, so it is usually **limited by memory bandwidth**, not
@@ -233,7 +265,7 @@ between the two runs, so at 1e7 there is no clear winner.
 - The two-pass parallel `scan` reads its input twice (16 B/element instead of 12 B), so it is expected
   to be memory-bound and to scale much worse than `reduce`.
 - The plain OpenMP merge sort (`msort_omp`) uses a sequential final merge, which limits its
-  scalability (Amdahl's law). `msort_omp_pm` uses a parallel merge to remove that bottleneck, but
+  scalability (Amdahl's law). `msort_omp_pm` uses a parallel merge to target that bottleneck, but
   merge sort is still largely memory-bound, so do not expect linear speedup.
 - Matrix multiplication is reported in GFLOP/s. The naive version is cache-bound (it walks `B` by
   columns); the blocked version should be much faster even sequentially, so parallel speedup is most
@@ -254,7 +286,7 @@ between the two runs, so at 1e7 there is no clear winner.
 - [x] Parallel BFS
 - [x] Custom `parallel_for` and thread pool, compared with OpenMP
 - [x] ThreadSanitizer run in CI
-- [ ] Published results on several machines and compilers
+- [x] Published results on the author's machine (Intel Core i7-8750H, GCC 13.1.0)
 
 ## License
 
